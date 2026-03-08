@@ -86,11 +86,9 @@ router.post("/", async (req, res) => {
       .json({ error: "Source and destination currencies must differ" });
   }
   if (!Number.isInteger(source_amount) || source_amount <= 0) {
-    return res
-      .status(400)
-      .json({
-        error: "source_amount must be a positive integer (minor units)",
-      });
+    return res.status(400).json({
+      error: "source_amount must be a positive integer (minor units)",
+    });
   }
 
   try {
@@ -138,6 +136,33 @@ router.post("/", async (req, res) => {
           [idempotencyKey],
         );
       }
+
+      // 8b. Create the transaction row
+      const reference = generateReference();
+      const { rows: txnRows } = await client.query(
+        `INSERT INTO transactions (
+           reference, sender_account_id, recipient_name, recipient_account_no,
+           recipient_country, recipient_account_id, source_currency, dest_currency,
+           source_amount, dest_amount, fx_rate, status, idempotency_key
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+         RETURNING *`,
+        [
+          reference,
+          sender_account_id,
+          recipient_name,
+          recipient_account_no,
+          recipient_country,
+          recipient_account_id || null,
+          source_currency,
+          dest_currency,
+          source_amount,
+          quote.dest_amount,
+          quote.rate,
+          "initiated",
+          idempotencyKey || null,
+        ],
+      );
+      const newTxn = txnRows[0];
 
       // 9. Record initial status history
       await client.query(
@@ -188,15 +213,21 @@ router.post("/", async (req, res) => {
         recipientCountry: txn.recipient_country,
       });
       providerReference = result.providerReference;
+      console.log(
+        `[payments] Got provider ref: ${providerReference} for txn ${txn.id}`,
+      );
 
-      await db.query(
+      const updateRes = await db.query(
         `UPDATE transactions
-            SET provider_reference = $1, provider_name = 'simulated', updated_at = NOW()
+            SET provider_reference = $1, updated_at = NOW()
           WHERE id = $2`,
         [providerReference, txn.id],
       );
+      console.log(
+        `[payments] Updated provider_reference: ${JSON.stringify(updateRes)}`,
+      );
     } catch (provErr) {
-      console.error("[payments] Provider submission failed:", provErr.message);
+      console.error("[payments] Provider submission failed:", provErr);
       // Don't fail the API call — transaction stays processing, ops team can retry
     }
 
@@ -216,9 +247,8 @@ router.post("/", async (req, res) => {
     // 14. Store idempotency response
     if (idempotencyKey) {
       await db.query(
-        `INSERT INTO idempotency_keys (key, response_status, response_body)
-         VALUES ($1, $2, $3) ON CONFLICT (key) DO NOTHING`,
-        [idempotencyKey, responseStatus, JSON.stringify(responseBody)],
+        `UPDATE idempotency_keys SET response_status = 201, response_body = $1 WHERE key = $2`,
+        [JSON.stringify(responseBody), idempotencyKey],
       );
     }
 
