@@ -1,3 +1,19 @@
+# Dependencies
 node_modules/
+
+# Environment secrets — never commit this
 .env
+
+# Docker volumes
+postgres_data/
+
+# Build output
+frontend/dist/
+frontend/build/
+
+# Logs
 *.log
+
+# OS files
+.DS_Store
+Thumbs.db
