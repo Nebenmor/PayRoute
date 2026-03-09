@@ -15,9 +15,68 @@ A simplified cross-border payment processing service for Nigerian businesses sen
 
 ---
 
+## Project Structure
+
+```
+payroute/
+├── .env.example                  # Environment variable template
+├── .gitignore                    # Ignores node_modules, .env, logs
+├── docker-compose.yml            # Starts postgres + backend + frontend
+├── README.md                     # Setup instructions + API reference
+├── ANALYSIS.md                   # Written analysis (Parts 4A, 4B, 4C)
+│
+├── backend/
+│   ├── Dockerfile                # Node.js container
+│   ├── package.json
+│   ├── migrations/
+│   │   ├── 001_schema.sql        # All tables, indexes, views
+│   │   └── 002_seed.sql          # Test accounts with NGN balances
+│   └── src/
+│       ├── index.js              # Express app entry point
+│       ├── db/
+│       │   ├── index.js          # pg connection pool + withTransaction()
+│       │   └── migrate.js        # Migration runner
+│       ├── middleware/
+│       │   └── idempotency.js    # Idempotency key check and store
+│       ├── routes/
+│       │   ├── payments.js       # POST /payments, GET /payments, GET /payments/:id
+│       │   ├── webhooks.js       # POST /webhooks/provider
+│       │   └── fx.js             # POST /fx/quote
+│       ├── services/
+│       │   ├── fxService.js      # Simulated FX rates + quote creation
+│       │   ├── ledgerService.js  # Double-entry bookkeeping helpers
+│       │   └── providerService.js# Simulated provider + HMAC verification
+│       └── tests/
+│           └── payments.test.js  # Payment lifecycle + webhook tests
+│
+└── frontend/
+    ├── Dockerfile                # Multi-stage build + nginx
+    ├── nginx.conf                # Proxies /payments /fx /webhooks to backend
+    ├── index.html                # HTML entry point
+    ├── package.json
+    ├── vite.config.js            # Vite + dev proxy config
+    ├── tailwind.config.js        # Tailwind + IBM Plex fonts
+    ├── postcss.config.js
+    └── src/
+        ├── main.jsx              # React entry point
+        ├── App.jsx               # Router + sidebar layout
+        ├── index.css             # Tailwind directives + global styles
+        ├── api/
+        │   └── client.js         # Axios wrapper for all API calls
+        ├── components/
+        │   ├── StatusBadge.jsx   # Colour-coded status pill
+        │   └── PageHeader.jsx    # Reusable page header with action slot
+        └── pages/
+            ├── TransactionList.jsx   # Table + status filters + pagination
+            ├── NewPayment.jsx        # Payment form + live FX preview
+            └── TransactionDetail.jsx # Summary + timeline + ledger entries
+```
+
+---
+
 ## Quick Start (Docker)
 
-**Prerequisites:** Docker Desktop installed and running on Windows.
+**Prerequisites:** Docker Desktop installed and running.
 
 ### 1. Clone the repo
 
@@ -29,7 +88,11 @@ cd payroute
 ### 2. Create your `.env` file
 
 ```bash
+# Windows
 copy .env.example .env
+
+# Mac/Linux
+cp .env.example .env
 ```
 
 You don't need to change anything — the defaults work with Docker Compose.
@@ -150,17 +213,15 @@ Valid statuses: `completed`, `failed`
 
 **Testing webhooks locally:**
 ```bash
-# Generate a valid signature and send a completed webhook
-node -e "
+docker exec payroute_backend node -e "
 const crypto = require('crypto');
 const body = JSON.stringify({event_id:'evt-test-1', reference:'PRV-REPLACE-ME', status:'completed'});
 const sig = crypto.createHmac('sha256','dev_webhook_secret').update(body).digest('hex');
-console.log('Signature:', sig);
-console.log('Body:', body);
+const http = require('http');
+const req = http.request({hostname:'localhost',port:4000,path:'/webhooks/provider',method:'POST',headers:{'Content-Type':'application/json','x-webhook-signature':sig,'Content-Length':Buffer.byteLength(body)}},r=>{let d='';r.on('data',c=>d+=c);r.on('end',()=>console.log(d))});
+req.write(body);req.end();
 "
 ```
-
-Then POST the body with `X-Webhook-Signature: <sig>` to `http://localhost:4000/webhooks/provider`.
 
 ---
 
