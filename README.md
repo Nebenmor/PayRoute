@@ -1,17 +1,48 @@
-# PayRoute — Cross-Border Payment Processing
+# PayRoute — Cross-Border Payment Processing Service
 
-A simplified cross-border payment processing service for Nigerian businesses sending payments to foreign suppliers. Built with Node.js/Express, React, and PostgreSQL.
+A fintech-grade cross-border payment processor for Nigerian businesses sending payments to foreign suppliers. Built with Node.js/Express, PostgreSQL, and React — featuring double-entry bookkeeping, atomic transactions, idempotency controls, and HMAC webhook verification.
+
+**Stack:** Node.js · Express · PostgreSQL 16 · React · Vite · Tailwind CSS · Docker
 
 ---
 
-## Stack
+![PayRoute Dashboard](./screenshots/dashboard.png)
 
-| Layer    | Tech                          |
-|----------|-------------------------------|
-| Backend  | Node.js + Express             |
-| Frontend | React + Vite + Tailwind CSS   |
-| Database | PostgreSQL 16                 |
-| Infra    | Docker + Docker Compose       |
+*Transaction dashboard with status filters, paginated history, and live FX preview*
+
+---
+
+## How It Works
+
+A payment moves through four atomic stages inside a single PostgreSQL transaction:
+
+1. **FX Quote Lock** — rate is locked at initiation, immune to market movement mid-flight
+2. **Balance Debit** — `SELECT FOR UPDATE` serialises concurrent debits, preventing overdrafts without application-level locking
+3. **Provider Submission** — order dispatched to downstream provider with a trackable reference
+4. **Webhook Settlement** — provider confirms via signed webhook; idempotency constraint at DB level prevents double-crediting on duplicate delivery
+
+Every balance change writes two ledger entries (debit + credit) that always net to zero. The `ledger_balance_check` view lets you verify balance integrity at any point in time.
+
+---
+
+## Screenshots
+
+| Transaction List | New Payment | Transaction Detail |
+|---|---|---|
+| ![Transaction List](./screenshots/transactions.png) | ![New Payment](./screenshots/new-payment.png) | ![Detail](./screenshots/detail.png) |
+
+---
+
+## Tech Stack
+
+| Layer | Technology |
+|---|---|
+| Backend | Node.js + Express |
+| Frontend | React + Vite + Tailwind CSS |
+| Database | PostgreSQL 16 |
+| Infra | Docker + Docker Compose |
+| Testing | Jest + Supertest |
+| Auth | HMAC-SHA256 webhook verification |
 
 ---
 
@@ -20,14 +51,11 @@ A simplified cross-border payment processing service for Nigerian businesses sen
 ```
 payroute/
 ├── .env.example                  # Environment variable template
-├── .gitignore                    # Ignores node_modules, .env, logs
 ├── docker-compose.yml            # Starts postgres + backend + frontend
-├── README.md                     # Setup instructions + API reference
-├── ANALYSIS.md                   # Written analysis (Parts 4A, 4B, 4C)
+├── screenshots/                  # App screenshots for README
 │
 ├── backend/
-│   ├── Dockerfile                # Node.js container
-│   ├── package.json
+│   ├── Dockerfile
 │   ├── migrations/
 │   │   ├── 001_schema.sql        # All tables, indexes, views
 │   │   └── 002_seed.sql          # Test accounts with NGN balances
@@ -52,15 +80,7 @@ payroute/
 └── frontend/
     ├── Dockerfile                # Multi-stage build + nginx
     ├── nginx.conf                # Proxies /payments /fx /webhooks to backend
-    ├── index.html                # HTML entry point
-    ├── package.json
-    ├── vite.config.js            # Vite + dev proxy config
-    ├── tailwind.config.js        # Tailwind + IBM Plex fonts
-    ├── postcss.config.js
     └── src/
-        ├── main.jsx              # React entry point
-        ├── App.jsx               # Router + sidebar layout
-        ├── index.css             # Tailwind directives + global styles
         ├── api/
         │   └── client.js         # Axios wrapper for all API calls
         ├── components/
@@ -78,28 +98,16 @@ payroute/
 
 **Prerequisites:** Docker Desktop installed and running.
 
-### 1. Clone the repo
-
 ```bash
-git clone <your-repo-url>
-cd payroute
-```
+# 1. Clone the repo
+git clone https://github.com/Nebenmor/PayRoute.git
+cd PayRoute
 
-### 2. Create your `.env` file
+# 2. Create your .env file
+cp .env.example .env      # Mac/Linux
+copy .env.example .env    # Windows
 
-```bash
-# Windows
-copy .env.example .env
-
-# Mac/Linux
-cp .env.example .env
-```
-
-You don't need to change anything — the defaults work with Docker Compose.
-
-### 3. Start everything
-
-```bash
+# 3. Start everything
 docker-compose up --build
 ```
 
@@ -110,36 +118,34 @@ This will:
 - Start the backend API on port 4000
 - Build and serve the React frontend on port 3000
 
-### 4. Open the app
+**Open the app:**
+- Dashboard: http://localhost:3000
+- API: http://localhost:4000
+- Health check: http://localhost:4000/health
 
-- **Dashboard:** http://localhost:3000
-- **API:** http://localhost:4000
-- **Health check:** http://localhost:4000/health
+```bash
+# Stop
+docker-compose down
 
-To stop: `Ctrl+C`, then `docker-compose down`
-To wipe the database: `docker-compose down -v`
+# Wipe database and start fresh
+docker-compose down -v
+```
 
 ---
 
-## Running Without Docker (Local Development)
+## Running Without Docker
 
-### Prerequisites
-- Node.js 20+
-- PostgreSQL 16 running locally
-
-### Backend
+**Prerequisites:** Node.js 20+ · PostgreSQL 16
 
 ```bash
+# Backend
 cd backend
 npm install
 # Edit .env with your local DB credentials
 npm run migrate     # runs migrations + seed
 npm run dev         # starts on port 4000
-```
 
-### Frontend
-
-```bash
+# Frontend (new terminal)
 cd frontend
 npm install
 npm run dev         # starts on port 3000
@@ -149,22 +155,31 @@ npm run dev         # starts on port 3000
 
 ## Test Accounts (Seeded)
 
-| Account | Owner | NGN Balance |
-|---------|-------|-------------|
+| Account ID | Owner | NGN Balance |
+|---|---|---|
 | `aaaaaaaa-0000-0000-0000-000000000001` | Adekunle Fashola Imports Ltd | 500,000 NGN |
 | `aaaaaaaa-0000-0000-0000-000000000002` | Ngozi Tech Solutions | 250,000 NGN |
 | `aaaaaaaa-0000-0000-0000-000000000003` | Emeka & Sons Trading | 50,000 NGN |
 
-Supported destination currencies: `USD`, `GBP`, `EUR`, `KES`, `GHS`
+Supported destination currencies: `USD` `GBP` `EUR` `KES` `GHS`
 
 ---
 
 ## API Reference
 
-### POST /payments
-Initiate a cross-border payment.
+### `POST /fx/quote`
+Lock an FX rate before initiating a payment.
 
-**Headers:** `Idempotency-Key: <unique-string>`
+```json
+{
+  "source_currency": "NGN",
+  "dest_currency": "USD",
+  "source_amount": 1000000
+}
+```
+
+### `POST /payments`
+Initiate a cross-border payment. Requires a unique `Idempotency-Key` header.
 
 ```json
 {
@@ -177,29 +192,22 @@ Initiate a cross-border payment.
   "source_amount": 5000000
 }
 ```
-`source_amount` is in **minor units** (kobo for NGN: 5000000 = 50,000 NGN).
 
-### GET /payments
-List transactions with optional filters: `?status=processing&from=2024-01-01&to=2024-12-31&page=1&limit=20`
+> `source_amount` is in **minor units** — kobo for NGN (5,000,000 = 50,000 NGN)
 
-### GET /payments/:id
-Full transaction detail including ledger entries and status timeline.
-
-### POST /fx/quote
-Get a locked FX rate before initiating a payment.
-
-```json
-{
-  "source_currency": "NGN",
-  "dest_currency": "USD",
-  "source_amount": 1000000
-}
+### `GET /payments`
+List transactions with optional filters.
+```
+?status=processing&from=2024-01-01&to=2024-12-31&page=1&limit=20
 ```
 
-### POST /webhooks/provider
-Receive outcome webhooks from the downstream provider.
+### `GET /payments/:id`
+Full transaction detail including ledger entries and status timeline.
 
-**Headers:** `X-Webhook-Signature: <hmac-sha256-hex>`
+### `POST /webhooks/provider`
+Receive signed outcome webhooks from the downstream provider.
+
+**Header:** `X-Webhook-Signature: <hmac-sha256-hex>`
 
 ```json
 {
@@ -209,9 +217,9 @@ Receive outcome webhooks from the downstream provider.
 }
 ```
 
-Valid statuses: `completed`, `failed`
+Valid statuses: `completed` · `failed`
 
-**Testing webhooks locally:**
+**Test a webhook locally:**
 ```bash
 docker exec payroute_backend node -e "
 const crypto = require('crypto');
@@ -227,8 +235,6 @@ req.write(body);req.end();
 
 ## Running Tests
 
-Tests require a running PostgreSQL instance with the schema migrated.
-
 ```bash
 cd backend
 npm install
@@ -236,25 +242,38 @@ npm run migrate
 npm test
 ```
 
+Tests cover the full payment lifecycle and webhook delivery scenarios including duplicate delivery, crash recovery, and failed payment handling.
+
 ---
 
 ## Key Design Decisions
 
-**Amounts in minor units (integer):** All monetary values are stored and transmitted as integers representing the smallest currency unit (kobo for NGN, cents for USD). This eliminates floating-point rounding errors that can silently create or destroy fractions of currency.
+**Amounts stored as integers (minor units)**
+All monetary values are integers representing the smallest currency unit (kobo for NGN, cents for USD). This eliminates floating-point rounding errors that can silently create or destroy fractions of currency at scale.
 
-**Double-entry bookkeeping:** Every balance change produces two ledger entries (debit + credit) that always sum to zero. The `ledger_balance_check` view lets you verify at any time that stored balances match the sum of ledger entries.
+**Double-entry bookkeeping**
+Every balance change produces two ledger entries — debit and credit — that always net to zero. The `ledger_balance_check` view lets you verify at any time that stored balances match the running sum of ledger entries. This is standard practice in production fintech systems.
 
-**`SELECT FOR UPDATE` for overdraft prevention:** Balance reads during payment initiation lock the row, serialising concurrent payments from the same account. No application-level locking needed.
+**`SELECT FOR UPDATE` for overdraft prevention**
+Balance reads during payment initiation lock the row, serialising concurrent payments from the same account. No application-level locking or race condition handling needed — the database enforces it.
 
-**Webhook idempotency at DB level:** The `UNIQUE (provider_event_id)` constraint on `webhook_events` means duplicate webhook delivery can never cause double-crediting, regardless of concurrent delivery.
+**Webhook idempotency at the database level**
+The `UNIQUE (provider_event_id)` constraint on `webhook_events` makes duplicate webhook delivery safe by design — the second delivery fails the constraint before any business logic runs. No double-crediting possible regardless of timing or concurrency.
 
-**Raw body captured before processing:** The webhook handler stores the raw event to `webhook_events` before attempting any business logic. Even if processing crashes, the event is preserved for manual replay.
+**Raw body persisted before processing**
+The webhook handler writes the raw event to `webhook_events` before attempting any business logic. If processing crashes mid-flight, the event is preserved for manual replay. No lost webhooks.
 
 ---
 
-## Assumptions
+## Assumptions & Production Notes
 
-1. FX rates are simulated with a ±0.3% random spread. In production, replace `fxService.js` with a live API call.
-2. The downstream provider is simulated. `providerService.js` returns a fake `provider_reference`. In production, this would be an HTTP call with its own retry logic.
-3. Amounts are always in the base currency's minor units. The frontend divides by 100 for display.
-4. Recipient accounts seeded in the database are internal — they receive the dest-currency credit automatically. External recipients (no `recipient_account_id`) use the FX suspense account as a placeholder until the provider confirms.
+1. FX rates are simulated with ±0.3% random spread. In production, replace `fxService.js` with a live FX API (e.g. Open Exchange Rates, Wise).
+2. The downstream provider is simulated. `providerService.js` returns a fake `provider_reference`. In production this would be an HTTP call with its own retry and circuit-breaker logic.
+3. All amounts are in minor units throughout the system. The frontend divides by 100 for display only.
+4. Recipient accounts seeded in the database are internal and receive the dest-currency credit automatically. External recipients use the FX suspense account as a placeholder until the provider confirms settlement.
+
+---
+
+## License
+
+MIT
